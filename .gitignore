@@ -38,4 +38,5 @@ captures/
 .env
 .env.*
 .secrets/
+.workbuddy/
 docs/PRD.md

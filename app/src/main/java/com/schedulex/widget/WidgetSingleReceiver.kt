@@ -8,9 +8,12 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.RemoteViews
 import com.schedulex.R
-import com.schedulex.data.model.calculateActualWeek
+import com.schedulex.data.model.calculateActualWeekOrNull
 import com.schedulex.data.model.loadScheduleSettings
 import com.schedulex.data.model.scheduleDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.Calendar
 
@@ -24,10 +27,7 @@ class WidgetSingleReceiver : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        for (appWidgetId in appWidgetIds) {
-            updateWidget(context, appWidgetManager, appWidgetId)
-        }
-        MidnightReceiver.scheduleNext(context)
+        updateAllAsync(context, appWidgetIds)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -36,8 +36,21 @@ class WidgetSingleReceiver : AppWidgetProvider() {
         if (intent.action == Intent.ACTION_CONFIGURATION_CHANGED) {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, WidgetSingleReceiver::class.java))
-            if (ids.isNotEmpty()) {
-                for (id in ids) updateWidget(context, mgr, id)
+            if (ids.isNotEmpty()) updateAllAsync(context, ids)
+        }
+    }
+
+    private fun updateAllAsync(context: Context, ids: IntArray) {
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val mgr = AppWidgetManager.getInstance(context)
+                for (id in ids) {
+                    updateWidget(context, mgr, id)
+                }
+                MidnightReceiver.scheduleNext(context)
+            } finally {
+                pendingResult.finish()
             }
         }
     }
@@ -63,15 +76,18 @@ class WidgetSingleReceiver : AppWidgetProvider() {
             } catch (e: Exception) { null }
 
             val currentWeek = try {
-                if (settings != null) calculateActualWeek(settings) else 1
-            } catch (e: Exception) { 1 }
+                if (settings != null) calculateActualWeekOrNull(settings) else null
+            } catch (e: Exception) { null }
 
             val calendar = Calendar.getInstance()
             val month = calendar.get(Calendar.MONTH) + 1
             val day = calendar.get(Calendar.DAY_OF_MONTH)
             val dayOfWeek = getDayOfWeekStr(calendar)
 
-            views.setTextViewText(R.id.widget_week_info, "第${currentWeek}周 · $month/$day $dayOfWeek")
+            views.setTextViewText(
+                R.id.widget_week_info,
+                if (currentWeek != null) "第${currentWeek}周 · $month/$day $dayOfWeek" else "学期外 · $month/$day $dayOfWeek"
+            )
             views.setTextViewText(R.id.widget_title, "今日课程")
 
             // 深色模式文字颜色
@@ -88,8 +104,12 @@ class WidgetSingleReceiver : AppWidgetProvider() {
             // 判断空状态文案
             val todayDow = if (calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) 7
                            else calendar.get(Calendar.DAY_OF_WEEK) - 1
-            val hasTodayCourses = hasCoursesForDay(context, todayDow, currentWeek)
-            val emptyText = if (hasTodayCourses) "今天的课上完咯🎉" else "今天没课🎉"
+            val hasTodayCourses = currentWeek != null && hasCoursesForDay(context, todayDow, currentWeek)
+            val emptyText = when {
+                currentWeek == null -> "假期中🎉"
+                hasTodayCourses -> "今天的课上完咯🎉"
+                else -> "今天没课🎉"
+            }
             views.setTextViewText(R.id.widget_empty_text, emptyText)
 
             val intent = Intent(context, WidgetCourseListService::class.java)

@@ -216,6 +216,12 @@ fun EditCourseScreen(
                         }
                         isSaving = true
                         scope.launch {
+                            val pendingOverlap = findPendingSlotOverlap(pendingSlots)
+                            if (pendingOverlap != null) {
+                                conflictError = "本次修改的时间安排互相冲突：${pendingOverlap.first.displayText()} / ${pendingOverlap.second.displayText()}"
+                                isSaving = false
+                                return@launch
+                            }
                             // 冲突检查（排除当前课程自身）
                             for (slot in pendingSlots) {
                                 val conflict = app.courseRepository.findConflict(
@@ -241,11 +247,8 @@ fun EditCourseScreen(
                                 color = selectedColor
                             ) ?: return@launch
 
-                            app.courseRepository.updateCourse(course)
-                            // Replace all time slots
-                            app.courseRepository.deleteTimeSlotsForCourse(courseId)
                             val newSlots = pendingSlots.map { it.toTimeSlot(courseId, course.scheduleId) }
-                            app.courseRepository.insertTimeSlots(newSlots)
+                            app.courseRepository.updateCourseWithTimeSlots(course, newSlots)
                             refreshAllWidgets(app)
 
                             isSaving = false

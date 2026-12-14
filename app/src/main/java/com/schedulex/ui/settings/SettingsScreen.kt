@@ -1,6 +1,11 @@
 package com.schedulex.ui.settings
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,7 +28,7 @@ import com.schedulex.data.model.scheduleDataStore
 import com.schedulex.data.model.loadScheduleSettings
 import com.schedulex.data.model.saveScheduleSettings
 import com.schedulex.data.model.saveScheduleSettingsWithAnchor
-import com.schedulex.data.model.calculateActualWeek
+import com.schedulex.data.model.calculateActualWeekOrNull
 import com.schedulex.data.model.loadScheduleNames
 import com.schedulex.data.model.createSchedule
 import com.schedulex.data.model.deleteScheduleProfile
@@ -50,6 +55,33 @@ fun SettingsScreen(
     var settings by remember { mutableStateOf(ScheduleSettings()) }
     var showWeekDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var pendingReminderMinutes by remember { mutableIntStateOf(0) }
+    var reminderPermissionError by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+
+    val enableReminder: (Int) -> Unit = { value ->
+        scope.launch {
+            val newSettings = settings.copy(reminderMinutes = value)
+            saveScheduleSettings(dataStore, newSettings)
+            settings = loadScheduleSettings(dataStore)
+            if (value > 0) {
+                com.schedulex.reminder.ReminderReceiver.createNotificationChannel(context)
+            }
+            // refreshAllWidgets 会读取最新设置并重建提醒；关闭时调度器会取消旧闹钟。
+            refreshAllWidgets(context)
+            showReminderDialog = false
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && pendingReminderMinutes > 0) {
+            enableReminder(pendingReminderMinutes)
+        } else {
+            reminderPermissionError = true
+        }
+    }
     
     LaunchedEffect(Unit) {
         settings = loadScheduleSettings(dataStore)
@@ -137,13 +169,13 @@ fun SettingsScreen(
                     Icon(Icons.Default.DateRange, contentDescription = null)
                 },
                 trailingContent = {
-                    Text("第 ${calculateActualWeek(settings)} 周")
+                    val actualWeek = calculateActualWeekOrNull(settings)
+                    Text(if (actualWeek != null) "第 $actualWeek 周" else "学期外")
                 },
                 modifier = Modifier.clickable(onClick = { showWeekDialog = true })
             )
 
             // 课前提醒
-            var showReminderDialog by remember { mutableStateOf(false) }
             val reminderOptions = listOf(0 to "关闭", 5 to "5分钟", 10 to "10分钟", 15 to "15分钟", 30 to "30分钟")
             ListItem(
                 headlineContent = { Text("课前提醒") },
@@ -174,18 +206,16 @@ fun SettingsScreen(
                                         }
                                     },
                                     modifier = Modifier.clickable {
-                                        scope.launch {
-                                            val newSettings = settings.copy(reminderMinutes = value)
-                                            saveScheduleSettings(dataStore, newSettings)
-                                            settings = loadScheduleSettings(dataStore)
-                                            // 重新调度提醒
-                                            if (value > 0) {
-                                                com.schedulex.reminder.ReminderReceiver.createNotificationChannel(context)
-                                                com.schedulex.reminder.ReminderScheduler.scheduleReminders(context)
-                                            } else {
-                                                com.schedulex.reminder.ReminderScheduler.cancelAllReminders(context)
-                                            }
-                                            showReminderDialog = false
+                                        val needsNotificationPermission =
+                                            value > 0 &&
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                                                PackageManager.PERMISSION_GRANTED
+                                        if (needsNotificationPermission) {
+                                            pendingReminderMinutes = value
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            enableReminder(value)
                                         }
                                     }
                                 )
@@ -196,6 +226,17 @@ fun SettingsScreen(
                         TextButton(onClick = { showReminderDialog = false }) {
                             Text("取消")
                         }
+                    }
+                )
+            }
+
+            if (reminderPermissionError) {
+                AlertDialog(
+                    onDismissRequest = { reminderPermissionError = false },
+                    title = { Text("无法开启提醒") },
+                    text = { Text("系统通知权限未授予，课前提醒不会显示。请到系统设置中允许 ScheduleX 发送通知后重试。") },
+                    confirmButton = {
+                        TextButton(onClick = { reminderPermissionError = false }) { Text("知道了") }
                     }
                 )
             }
@@ -256,8 +297,7 @@ fun SettingsScreen(
                                                 saveScheduleSettings(dataStore, newSettings)
                                                 settings = loadScheduleSettings(dataStore)
                                                 scheduleNamesMap = loadScheduleNames(dataStore)
-                                                WidgetWideReceiver.notifyAll(context)
-                                                WidgetSingleReceiver.notifyAllUpdate(context)
+                                                refreshAllWidgets(context)
                                             }
                                         }) { Text("切换") }
                                     }
@@ -269,8 +309,7 @@ fun SettingsScreen(
                                                     app.courseRepository.deleteSchedule(id)
                                                     settings = loadScheduleSettings(dataStore)
                                                     scheduleNamesMap = loadScheduleNames(dataStore)
-                                                    WidgetWideReceiver.notifyAll(context)
-                                                    WidgetSingleReceiver.notifyAllUpdate(context)
+                                                    refreshAllWidgets(context)
                                                 }
                                             }
                                         }) {
@@ -480,7 +519,9 @@ fun SettingsScreen(
 
     // 周设置对话框
     if (showWeekDialog) {
-        var weekInput by remember { mutableStateOf(calculateActualWeek(settings).toString()) }
+        var weekInput by remember {
+            mutableStateOf((calculateActualWeekOrNull(settings) ?: settings.currentWeek).toString())
+        }
         
         AlertDialog(
             onDismissRequest = { showWeekDialog = false },
@@ -508,9 +549,8 @@ fun SettingsScreen(
                                 val newSettings = settings.copy(currentWeek = week)
                                 saveScheduleSettingsWithAnchor(dataStore, newSettings)
                                 settings = loadScheduleSettings(dataStore)
-                                // 小组件同步更新
-                                WidgetWideReceiver.notifyAll(context)
-                                WidgetSingleReceiver.notifyAllUpdate(context)
+                                // 刷新小组件并重建提醒（周次变化会影响提醒日期）
+                                refreshAllWidgets(context)
                                 showWeekDialog = false
                             }
                         } else {

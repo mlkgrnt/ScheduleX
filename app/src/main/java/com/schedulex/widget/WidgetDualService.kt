@@ -6,7 +6,7 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.schedulex.R
 import com.schedulex.data.db.AppDatabase
-import com.schedulex.data.model.calculateActualWeek
+import com.schedulex.data.model.calculateActualWeekOrNull
 import com.schedulex.data.model.getEndTime
 import com.schedulex.data.model.getStartTime
 import com.schedulex.data.model.loadScheduleSettings
@@ -76,18 +76,13 @@ class WidgetDualFactory(
         return try {
             val db = AppDatabase.getDatabase(context)
             val settings = runBlocking { loadScheduleSettings(context.scheduleDataStore) }
-            val currentWeek = calculateActualWeek(settings)
+            val isToday = listType == "LEFT"
+            val targetDate = java.time.LocalDate.now().plusDays(if (isToday) 0 else 1)
+            val targetWeek = calculateActualWeekOrNull(settings, today = targetDate)
+                ?: return emptyList()
 
             val cal = Calendar.getInstance()
-            val todayDow = if (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) 7
-                           else cal.get(Calendar.DAY_OF_WEEK) - 1
-            val tomorrowDow = if (todayDow == 7) 1 else todayDow + 1
-
-            val isToday = listType == "LEFT"
-            val targetDay = if (isToday) todayDow else tomorrowDow
-            val targetWeek = if (!isToday && todayDow == 7) {
-                (currentWeek + 1).coerceAtMost(settings.totalWeeks)
-            } else currentWeek
+            val targetDay = targetDate.dayOfWeek.value
 
             val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
 

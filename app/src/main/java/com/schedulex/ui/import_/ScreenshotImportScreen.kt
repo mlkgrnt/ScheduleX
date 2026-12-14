@@ -62,12 +62,17 @@ fun ScreenshotImportScreen(
             parsedCount = 0
             // Decode bitmap
             try {
-                val inputStream = context.contentResolver.openInputStream(it)
-                bitmap = BitmapFactory.decodeStream(inputStream)
-                inputStream?.close()
-                statusText = "图片已选择，点击\"开始解析\"进行识别"
+                bitmap = decodeSampledBitmap(context, it)
+                if (bitmap == null) {
+                    errorText = "无法读取这张图片"
+                } else {
+                    statusText = "图片已选择，点击\"开始解析\"进行识别"
+                }
             } catch (e: Exception) {
                 errorText = "读取图片失败: ${e.message}"
+            } catch (e: OutOfMemoryError) {
+                bitmap = null
+                errorText = "图片尺寸过大，内存不足，请先裁剪或压缩后重试"
             }
         }
     }
@@ -275,4 +280,39 @@ fun ScreenshotImportScreen(
             }
         }
     }
+}
+
+/**
+ * 先读取尺寸并用 inSampleSize 降采样，避免高分辨率截图在解码阶段直接 OOM。
+ */
+private fun decodeSampledBitmap(context: android.content.Context, uri: Uri, maxDimension: Int = 1600): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxDimension) {
+        sampleSize *= 2
+    }
+
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, options)
+    } ?: return null
+
+    val longest = maxOf(decoded.width, decoded.height)
+    if (longest <= maxDimension) return decoded
+
+    val scale = maxDimension.toFloat() / longest
+    val scaled = Bitmap.createScaledBitmap(
+        decoded,
+        (decoded.width * scale).toInt().coerceAtLeast(1),
+        (decoded.height * scale).toInt().coerceAtLeast(1),
+        true
+    )
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
 }

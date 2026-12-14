@@ -2,7 +2,6 @@ package com.schedulex.widget
 
 import android.content.Context
 import com.schedulex.data.db.AppDatabase
-import com.schedulex.data.model.calculateActualWeek
 import com.schedulex.data.model.loadScheduleSettings
 import com.schedulex.data.model.scheduleDataStore
 import kotlinx.coroutines.runBlocking
@@ -97,12 +96,6 @@ fun hasCoursesForDay(context: Context, dayOfWeek: Int, week: Int): Boolean {
 fun refreshAllWidgets(context: Context) {
     WidgetWideReceiver.notifyAll(context)
     WidgetSingleReceiver.notifyAllUpdate(context)
-    try {
-        val settings = kotlinx.coroutines.runBlocking {
-            com.schedulex.data.model.loadScheduleSettings(context.scheduleDataStore)
-        }
-        if (settings.reminderMinutes > 0) {
-            com.schedulex.reminder.ReminderScheduler.scheduleReminders(context)
-        }
-    } catch (_: Exception) {}
+    // 调度器内部会在 IO 线程读取设置，并自行判断提醒是否开启。
+    com.schedulex.reminder.ReminderScheduler.scheduleReminders(context)
 }

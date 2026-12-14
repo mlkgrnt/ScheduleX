@@ -1,18 +1,24 @@
 package com.schedulex.data.repository
 
-import com.schedulex.data.db.CourseDao
-import com.schedulex.data.db.TimeSlotDao
-import com.schedulex.data.db.TimeSlotWithCourseName
+import androidx.room.withTransaction
+import com.schedulex.data.db.AppDatabase
 import com.schedulex.data.model.Course
 import com.schedulex.data.model.TimeSlot
 import com.schedulex.data.model.WeekType
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 
+data class CourseWithTimeSlots(
+    val course: Course,
+    val timeSlots: List<TimeSlot>
+)
+
 class CourseRepository(
-    private val courseDao: CourseDao,
-    private val timeSlotDao: TimeSlotDao
+    private val database: AppDatabase
 ) {
+    private val courseDao = database.courseDao()
+    private val timeSlotDao = database.timeSlotDao()
+
     fun getAllCourses(): Flow<List<Course>> = courseDao.getAllCourses()
     fun getCoursesBySchedule(scheduleId: String): Flow<List<Course>> = courseDao.getCoursesBySchedule(scheduleId)
 
@@ -37,31 +43,67 @@ class CourseRepository(
     suspend fun deleteTimeSlotsForCourse(courseId: Long) = timeSlotDao.deleteTimeSlotsForCourse(courseId)
     suspend fun deleteAllTimeSlots() = timeSlotDao.deleteAllTimeSlots()
 
-    /** 删除整个课表 */
+    /** 删除整个课表；课程和时间段必须在同一事务中完成。 */
     suspend fun deleteSchedule(scheduleId: String) {
-        timeSlotDao.deleteTimeSlotsBySchedule(scheduleId)
-        courseDao.deleteCoursesBySchedule(scheduleId)
+        database.withTransaction {
+            timeSlotDao.deleteTimeSlotsBySchedule(scheduleId)
+            courseDao.deleteCoursesBySchedule(scheduleId)
+        }
     }
 
-    /** 清除当前课表数据 */
+    /** 清除当前课表数据；供校验通过后的覆盖导入使用。 */
     suspend fun clearScheduleData(scheduleId: String) {
-        timeSlotDao.deleteTimeSlotsBySchedule(scheduleId)
-        courseDao.deleteCoursesBySchedule(scheduleId)
+        database.withTransaction {
+            timeSlotDao.deleteTimeSlotsBySchedule(scheduleId)
+            courseDao.deleteCoursesBySchedule(scheduleId)
+        }
     }
 
     suspend fun clearAllData() {
-        timeSlotDao.deleteAllTimeSlots()
-        courseDao.deleteAllCourses()
+        database.withTransaction {
+            timeSlotDao.deleteAllTimeSlots()
+            courseDao.deleteAllCourses()
+        }
     }
 
     /** 获取所有已存在的课表ID */
     suspend fun getAllScheduleIds(): List<String> = courseDao.getAllScheduleIds()
 
-    suspend fun insertCourseWithTimeSlots(course: Course, timeSlots: List<TimeSlot>): Long {
-        val courseId = courseDao.insertCourse(course)
-        val slotsWithCourseId = timeSlots.map { it.copy(courseId = courseId) }
-        timeSlotDao.insertTimeSlots(slotsWithCourseId)
-        return courseId
+    /** 插入课程及其时间段，任一步失败整体回滚。 */
+    suspend fun insertCourseWithTimeSlots(course: Course, timeSlots: List<TimeSlot>): Long =
+        database.withTransaction {
+            val courseId = courseDao.insertCourse(course)
+            timeSlotDao.insertTimeSlots(timeSlots.map { it.copy(courseId = courseId) })
+            courseId
+        }
+
+    /** 更新课程并整体替换时间段，避免删除后插入失败留下空课程。 */
+    suspend fun updateCourseWithTimeSlots(course: Course, timeSlots: List<TimeSlot>) =
+        database.withTransaction {
+            courseDao.updateCourse(course)
+            timeSlotDao.deleteTimeSlotsForCourse(course.id)
+            timeSlotDao.insertTimeSlots(timeSlots.map { it.copy(courseId = course.id) })
+        }
+
+    /**
+     * 一次性替换课表内容。清除旧数据和全部写入处于同一个 Room 事务，
+     * 调用方必须先完成数据校验，不能把非法输入留到清除之后再发现。
+     */
+    suspend fun replaceScheduleContents(
+        scheduleId: String,
+        entries: List<CourseWithTimeSlots>,
+        clearExisting: Boolean
+    ) = database.withTransaction {
+        if (clearExisting) {
+            timeSlotDao.deleteTimeSlotsBySchedule(scheduleId)
+            courseDao.deleteCoursesBySchedule(scheduleId)
+        }
+        for (entry in entries) {
+            val courseId = courseDao.insertCourse(entry.course.copy(scheduleId = scheduleId))
+            timeSlotDao.insertTimeSlots(
+                entry.timeSlots.map { it.copy(courseId = courseId, scheduleId = scheduleId) }
+            )
+        }
     }
 
     /**

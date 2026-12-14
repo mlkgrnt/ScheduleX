@@ -307,7 +307,7 @@ object ScheduleHtmlCleaner {
             var nodeMatch = firstText.match(/第(\d+)节/);
             if (nodeMatch) {
                 node = parseInt(nodeMatch[1]);
-                continue;
+                // 继续处理同一行的课程单元格；只在完全没有课程内容时自然跳过。
             }
 
             for (var j = 1; j < tds.length; j++) {

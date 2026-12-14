@@ -82,21 +82,12 @@ fun getMondayOfWeek(calendar: Calendar = Calendar.getInstance()): Long {
 }
 
 /**
- * 根据锚点计算实际当前周
- * 如果锚点为0，说明还没设置过，返回原始currentWeek
+ * 兼容旧调用：学期外回退到设置里的周次，仅用于不参与课程筛选的展示场景。
+ * 课程筛选和提醒必须使用 calculateActualWeekOrNull，学期外不能显示假课程。
  */
 fun calculateActualWeek(settings: ScheduleSettings): Int {
-    if (settings.weekAnchorDate == 0L) return settings.currentWeek
-    
-    val anchorMonday = settings.weekAnchorDate
-    val currentMonday = getMondayOfWeek()
-    
-    val diffMs = currentMonday - anchorMonday
-    val diffWeeks = (diffMs / (7 * 24 * 60 * 60 * 1000L)).toInt()
-    
-    // 锚点 = 开学第一周的周一，所以当前周 = 1 + 已过周数
-    val actualWeek = 1 + diffWeeks
-    return actualWeek.coerceIn(1, settings.totalWeeks)
+    return calculateActualWeekOrNull(settings)
+        ?: settings.currentWeek.coerceIn(1, settings.totalWeeks.coerceAtLeast(1))
 }
 
 suspend fun loadScheduleSettings(dataStore: DataStore<Preferences>): ScheduleSettings {
@@ -154,10 +145,13 @@ suspend fun saveScheduleSettings(dataStore: DataStore<Preferences>, settings: Sc
  * 当用户改变currentWeek时，自动更新weekAnchorDate为那周的周一
  */
 suspend fun saveScheduleSettingsWithAnchor(dataStore: DataStore<Preferences>, settings: ScheduleSettings) {
-    // 锚点 = 开学第一周的周一 = 当前周一 - (currentWeek - 1) 周
-    val currentMonday = getMondayOfWeek()
-    val weekMs = 7 * 24 * 60 * 60 * 1000L
-    val newAnchor = currentMonday - ((settings.currentWeek - 1).toLong() * weekMs)
+    // 锚点 = 开学第一周的周一 = 当前周一 - (currentWeek - 1) 周。
+    // 使用 LocalDate 做日历周运算，避免夏令时导致时间戳差 6 天 23 小时。
+    val monday = mondayOf(java.time.LocalDate.now())
+        .minusWeeks((settings.currentWeek - 1).coerceAtLeast(0).toLong())
+    val newAnchor = monday.atStartOfDay(java.time.ZoneId.systemDefault())
+        .toInstant()
+        .toEpochMilli()
     val newSettings = settings.copy(weekAnchorDate = newAnchor)
     saveScheduleSettings(dataStore, newSettings)
 }

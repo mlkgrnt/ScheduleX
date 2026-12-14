@@ -8,10 +8,10 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 class LlmService {
-
     private val client = HttpClient(OkHttp) {
         install(ContentNegotiation) {
             json(Json {
@@ -298,41 +298,34 @@ raw 文本可能包含多行，通常是：课程名、教师、周次(节次)�
             val normalizedUrl = normalizeUrl(baseUrl)
             if (normalizedUrl.isBlank()) return Result.failure(Exception("请输入 Base URL"))
 
-            // Build multimodal request JSON manually (content is array, not string)
-            val escapedPrompt = VISION_PROMPT
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "")
-            val requestJson = """
-            {
-                "model": "${model.lowercase().trim()}",
-                "temperature": 0.1,
-                "max_tokens": 8192,
-                "enable_thinking": false,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "$escapedPrompt"
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": "请解析这张课表截图中的所有课程信息。"
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": "data:$mimeType;base64,$imageBase64"
+            // 用结构化 JSON 构造请求，模型名和 Prompt 中的引号/反斜杠不会再破坏请求体。
+            val requestJson = buildJsonObject {
+                put("model", model.lowercase().trim())
+                put("temperature", 0.1)
+                put("max_tokens", 8192)
+                put("enable_thinking", false)
+                putJsonArray("messages") {
+                    addJsonObject {
+                        put("role", "system")
+                        put("content", VISION_PROMPT)
+                    }
+                    addJsonObject {
+                        put("role", "user")
+                        putJsonArray("content") {
+                            addJsonObject {
+                                put("type", "text")
+                                put("text", "请解析这张课表截图中的所有课程信息。")
+                            }
+                            addJsonObject {
+                                put("type", "image_url")
+                                putJsonObject("image_url") {
+                                    put("url", "data:$mimeType;base64,$imageBase64")
                                 }
                             }
-                        ]
+                        }
                     }
-                ]
-            }
-            """.trimIndent()
+                }
+            }.toString()
 
             android.util.Log.d("LlmService", "=== PARSE SCHEDULE FROM IMAGE ===")
             android.util.Log.d("LlmService", "URL: $normalizedUrl/chat/completions")

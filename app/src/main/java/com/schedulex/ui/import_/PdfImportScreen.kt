@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.schedulex.ScheduleXApp
 import com.schedulex.llm.LlmService
+import com.schedulex.llm.deduplicateParsedCourses
 import com.schedulex.llmDataStore
 import com.schedulex.ui.settings.LlmKeys
 import kotlinx.coroutines.Dispatchers
@@ -69,10 +70,17 @@ fun PdfImportScreen(
         scope.launch {
             try {
                 // 1. PdfRenderer 渲染每页为 Bitmap
-                val bitmaps = withContext(Dispatchers.IO) {
+                val renderResult = withContext(Dispatchers.IO) {
                     renderPdfToBitmaps(context, uri)
                 }
 
+                if (renderResult.error != null) {
+                    errorText = renderResult.error
+                    isProcessing = false
+                    return@launch
+                }
+
+                val bitmaps = renderResult.bitmaps
                 if (bitmaps.isEmpty()) {
                     errorText = "PDF 无法渲染或页数为 0"
                     isProcessing = false
@@ -122,6 +130,7 @@ fun PdfImportScreen(
 
                 val llmService = LlmService()
                 val allCourses = mutableListOf<com.schedulex.llm.ParsedCourse>()
+                val failedPages = mutableListOf<Int>()
 
                 // 4. 逐页发给视觉 LLM
                 for ((index, base64) in base64List.withIndex()) {
@@ -136,25 +145,25 @@ fun PdfImportScreen(
                     )
 
                     result.fold(
-                        onSuccess = { courses ->
-                            allCourses.addAll(courses)
-                        },
+                        onSuccess = { courses -> allCourses.addAll(courses) },
                         onFailure = { e ->
-                            // 单页失败不中断，继续下一页
-                            if (base64List.size == 1) {
-                                errorText = "AI 解析失败: ${e.message}"
-                                isProcessing = false
-                                return@launch
-                            }
+                            android.util.Log.w("PdfImport", "第 ${index + 1} 页解析失败", e)
+                            failedPages.add(index + 1)
                         }
                     )
+                }
+
+                if (failedPages.isNotEmpty()) {
+                    errorText = "第 ${failedPages.joinToString("、")} 页解析失败，已取消导入。请重试或拆分 PDF。"
+                    isProcessing = false
+                    return@launch
                 }
 
                 if (allCourses.isEmpty()) {
                     errorText = "未识别到课程，请确认 PDF 包含课表"
                 } else {
-                    // 去重（同名+同天+同节次）
-                    val unique = allCourses.distinctBy { "${it.name}_${it.day}_${it.startPeriod}_${it.endPeriod}" }
+                    // 去重必须保留不同周次、地点、教师和单双周安排
+                    val unique = deduplicateParsedCourses(allCourses)
                     app.lastParsedCourses = unique
                     statusText = "解析完成，共 ${unique.size} 条课程"
                     onNavigateToPreview()
@@ -163,6 +172,10 @@ fun PdfImportScreen(
 
             } catch (e: Exception) {
                 errorText = "处理失败: ${e.message}"
+                isProcessing = false
+            } catch (e: OutOfMemoryError) {
+                pageBitmaps = emptyList()
+                errorText = "PDF 图片过大，内存不足。请拆分页数或降低扫描分辨率后重试"
                 isProcessing = false
             }
         }
@@ -310,35 +323,54 @@ fun PdfImportScreen(
 }
 
 /**
- * 用 PdfRenderer 将 PDF 每页渲染为 Bitmap
+ * 用 PdfRenderer 将 PDF 每页渲染为 Bitmap。
+ * 限制页数和像素宽度，并在任意一页失败时明确报错，避免静默导入不完整课表。
  */
-private fun renderPdfToBitmaps(context: android.content.Context, uri: Uri): List<Bitmap> {
-    val bitmaps = mutableListOf<Bitmap>()
-    val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return emptyList()
+private const val MAX_PDF_PAGES = 8
+private const val PDF_RENDER_WIDTH = 1000
 
-    try {
+private data class PdfRenderResult(
+    val bitmaps: List<Bitmap> = emptyList(),
+    val error: String? = null
+)
+
+private fun renderPdfToBitmaps(context: android.content.Context, uri: Uri): PdfRenderResult {
+    val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+        ?: return PdfRenderResult(error = "无法打开 PDF 文件")
+
+    return try {
         val renderer = PdfRenderer(pfd)
-        for (i in 0 until renderer.pageCount) {
-            val page = renderer.openPage(i)
-            // 渲染为 ARGB_8888，宽度 1200px 足够清晰
-            val targetWidth = 1200
-            val scale = targetWidth.toFloat() / page.width
-            val targetHeight = (page.height * scale).toInt()
-
-            val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-            val matrix = android.graphics.Matrix().apply {
-                postScale(scale, scale)
+        renderer.use {
+            if (it.pageCount <= 0) return PdfRenderResult(error = "PDF 无法渲染或页数为 0")
+            if (it.pageCount > MAX_PDF_PAGES) {
+                return PdfRenderResult(
+                    error = "PDF 共 ${it.pageCount} 页，最多支持 $MAX_PDF_PAGES 页。请拆分文件后重试"
+                )
             }
-            page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            bitmaps.add(bitmap)
-            page.close()
+
+            val bitmaps = mutableListOf<Bitmap>()
+            for (i in 0 until it.pageCount) {
+                val page = it.openPage(i)
+                try {
+                    val targetWidth = PDF_RENDER_WIDTH
+                    val scale = targetWidth.toFloat() / page.width
+                    val targetHeight = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                    val matrix = android.graphics.Matrix().apply {
+                        postScale(scale, scale)
+                    }
+                    page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmaps.add(bitmap)
+                } finally {
+                    page.close()
+                }
+            }
+            PdfRenderResult(bitmaps = bitmaps)
         }
-        renderer.close()
     } catch (e: Exception) {
         android.util.Log.e("PdfImport", "PDF render error", e)
+        PdfRenderResult(error = "PDF 渲染失败: ${e.message}")
     } finally {
         pfd.close()
     }
-
-    return bitmaps
 }

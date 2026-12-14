@@ -6,7 +6,7 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.schedulex.R
 import com.schedulex.data.db.AppDatabase
-import com.schedulex.data.model.calculateActualWeek
+import com.schedulex.data.model.calculateActualWeekOrNull
 import com.schedulex.data.model.getEndTime
 import com.schedulex.data.model.getStartTime
 import com.schedulex.data.model.loadScheduleSettings
@@ -73,7 +73,7 @@ class WidgetCourseListFactory(
         return try {
             val db = AppDatabase.getDatabase(context)
             val settings = runBlocking { loadScheduleSettings(context.scheduleDataStore) }
-            val currentWeek = calculateActualWeek(settings)
+            val currentWeek = calculateActualWeekOrNull(settings) ?: return emptyList()
 
             val cal = Calendar.getInstance()
             val todayDow = if (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) 7

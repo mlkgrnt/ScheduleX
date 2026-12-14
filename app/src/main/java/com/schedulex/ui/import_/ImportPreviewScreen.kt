@@ -21,7 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schedulex.ScheduleXApp
 import com.schedulex.data.model.*
+import com.schedulex.data.repository.CourseWithTimeSlots
 import com.schedulex.llm.ParsedCourse
+import com.schedulex.llm.deduplicateParsedCourses
 import kotlinx.coroutines.launch
 import com.schedulex.widget.refreshAllWidgets
 
@@ -360,43 +362,23 @@ private suspend fun importCourses(
     clearExisting: Boolean = false
 ): String {
     return try {
-        if (clearExisting) {
-            app.courseRepository.clearScheduleData(scheduleId)
-        }
-
+        // 先在内存中完成全部校验和组装，任何非法输入都必须在清除旧课表之前返回。
         val validCourses = parsedCourses.filter { it.isValid }
         if (validCourses.isEmpty()) return "❌ 没有有效的课程数据"
 
-        val grouped = validCourses.groupBy { it.name }
-        var totalCourses = 0
-        var totalSlots = 0
-
-        for ((name, slots) in grouped) {
-            val firstSlot = slots.first()
-            val course = Course(
-                name = name,
-                teacher = firstSlot.teacher,
-                color = listOf(
-                    "#4FC3F7", "#81C784", "#FFB74D", "#E57373",
-                    "#BA68C8", "#4DB6AC", "#FFD54F", "#7986CB"
-                ).random(),
-                scheduleId = scheduleId
-            )
-
-            val uniqueSlots = slots.distinctBy { "${it.day}-${it.startPeriod}-${it.endPeriod}" }
-
-            val timeSlots = uniqueSlots.mapNotNull { slot ->
-                val day = slot.day ?: return@mapNotNull null
-                val startPeriod = slot.startPeriod ?: return@mapNotNull null
-                val endPeriod = slot.endPeriod ?: return@mapNotNull null
+        // 同名但教师不同的课程保留为独立课程，避免错误合并。
+        val grouped = validCourses.groupBy { it.name.trim() to it.teacher?.trim() }
+        val entries = grouped.mapNotNull { (key, slots) ->
+            val uniqueSlots = deduplicateParsedCourses(slots)
+            val timeSlots = uniqueSlots.map { slot ->
                 TimeSlot(
                     courseId = 0,
-                    day = day,
-                    startPeriod = startPeriod,
-                    endPeriod = endPeriod,
+                    day = slot.day!!,
+                    startPeriod = slot.startPeriod!!,
+                    endPeriod = slot.endPeriod!!,
                     location = slot.location,
-                    weeks = "[${slot.weeks.sorted().joinToString(",")}]",
-                    type = when (slot.type) {
+                    weeks = slot.weeks.distinct().sorted().toString(),
+                    type = when (slot.type.lowercase()) {
                         "odd" -> WeekType.ODD
                         "even" -> WeekType.EVEN
                         else -> WeekType.ALL
@@ -404,14 +386,35 @@ private suspend fun importCourses(
                     scheduleId = scheduleId
                 )
             }
-
-            app.courseRepository.insertCourseWithTimeSlots(course, timeSlots)
-            totalCourses++
-            totalSlots += timeSlots.size
+            if (timeSlots.isEmpty()) {
+                null
+            } else {
+                CourseWithTimeSlots(
+                    course = Course(
+                        name = key.first,
+                        teacher = key.second?.ifBlank { null },
+                        color = listOf(
+                            "#4FC3F7", "#81C784", "#FFB74D", "#E57373",
+                            "#BA68C8", "#4DB6AC", "#FFD54F", "#7986CB"
+                        ).random(),
+                        scheduleId = scheduleId
+                    ),
+                    timeSlots = timeSlots
+                )
+            }
         }
 
+        if (entries.isEmpty()) return "❌ 没有可导入的时间安排"
+
+        app.courseRepository.replaceScheduleContents(
+            scheduleId = scheduleId,
+            entries = entries,
+            clearExisting = clearExisting
+        )
+
+        val totalSlots = entries.sumOf { it.timeSlots.size }
         refreshAllWidgets(app)
-        "✅ 导入成功！共 $totalCourses 门课程，$totalSlots 个时间安排"
+        "✅ 导入成功！共 ${entries.size} 门课程，$totalSlots 个时间安排"
     } catch (e: Exception) {
         "❌ 导入失败: ${e.message}"
     }

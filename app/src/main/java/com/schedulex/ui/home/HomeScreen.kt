@@ -68,6 +68,7 @@ fun HomeScreen(
 
     var scheduleSettings by remember { mutableStateOf(ScheduleSettings()) }
     var currentWeek by remember { mutableIntStateOf(1) }
+    var isInAcademicTerm by remember { mutableStateOf(true) }
     var showWeekSelector by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showNewScheduleDialog by remember { mutableStateOf(false) }
@@ -77,8 +78,18 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         scheduleSettings = loadScheduleSettings(dataStore)
+        isInAcademicTerm = calculateActualWeekOrNull(scheduleSettings) != null
         currentWeek = calculateActualWeek(scheduleSettings)
         scheduleNames = loadScheduleNames(dataStore)
+    }
+
+    // Activity 跨周存活时，回到前台重新计算，避免周一仍显示上周课程。
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        scope.launch {
+            scheduleSettings = loadScheduleSettings(dataStore)
+            isInAcademicTerm = calculateActualWeekOrNull(scheduleSettings) != null
+            currentWeek = calculateActualWeek(scheduleSettings)
+        }
     }
 
     val courses by app.courseRepository.getCoursesBySchedule(activeScheduleId)
@@ -87,8 +98,9 @@ fun HomeScreen(
         .collectAsState(initial = emptyList())
 
     val courseMap = remember(courses) { courses.associateBy { it.id } }
-    val weekTimeSlots = remember(allTimeSlots, currentWeek) {
-        allTimeSlots.filter { isInWeek(it, currentWeek) }
+    val weekTimeSlots = remember(allTimeSlots, currentWeek, isInAcademicTerm) {
+        if (!isInAcademicTerm) emptyList()
+        else allTimeSlots.filter { isInWeek(it, currentWeek) }
     }
     val slotBlocks = remember(weekTimeSlots, courseMap) {
         weekTimeSlots.mapNotNull { slot ->
@@ -191,6 +203,7 @@ fun HomeScreen(
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             WeekSelector(
                 currentWeek = currentWeek,
+                isInAcademicTerm = isInAcademicTerm,
                 onWeekChange = { currentWeek = it },
                 onShowWeekPicker = { showWeekSelector = true }
             )
@@ -294,6 +307,7 @@ fun HomeScreen(
 @Composable
 private fun WeekSelector(
     currentWeek: Int,
+    isInAcademicTerm: Boolean,
     onWeekChange: (Int) -> Unit,
     onShowWeekPicker: () -> Unit
 ) {
@@ -308,7 +322,7 @@ private fun WeekSelector(
             Icon(Icons.Default.ChevronLeft, contentDescription = "上一周", modifier = Modifier.size(18.dp))
         }
         Text(
-            text = "第 $currentWeek 周",
+            text = if (isInAcademicTerm) "第 $currentWeek 周" else "学期外（第 $currentWeek 周）",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp).clickable { onShowWeekPicker() }

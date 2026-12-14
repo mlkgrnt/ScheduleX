@@ -60,18 +60,18 @@ class ImportViewModel(
         try {
             val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
             val jsResult = json.decodeFromString<JsExtractResult>(jsonStr)
+            val courses = jsResult.courses ?: emptyList()
 
-            if (jsResult.error != null) {
-                _uiState.value = ImportUiState(error = "提取失败: ${jsResult.error}")
+            // JS未解析出课程、但有过滤后的HTML时，优先走LLM兜底。
+            // unknown_system / no_courses 是可兜底状态，不是硬错误。
+            if (courses.isEmpty() && !jsResult.filteredHtml.isNullOrBlank()) {
+                android.util.Log.d("ImportViewModel", "JS fallback to filteredHtml (${jsResult.filteredHtml.length} chars), reason=${jsResult.error}")
+                parseWithLlm(jsResult.filteredHtml)
                 return
             }
 
-            val courses = jsResult.courses ?: emptyList()
-
-            // JS解析完全失败，但有filteredHtml → 用LLM兜底
-            if (courses.isEmpty() && !jsResult.filteredHtml.isNullOrBlank()) {
-                android.util.Log.d("ImportViewModel", "JS failed, using filteredHtml (${jsResult.filteredHtml.length} chars) for LLM fallback")
-                parseWithLlm(jsResult.filteredHtml)
+            if (jsResult.error != null) {
+                _uiState.value = ImportUiState(error = "提取失败: ${jsResult.error}")
                 return
             }
 
@@ -105,6 +105,7 @@ class ImportViewModel(
             android.util.Log.d("ImportViewModel", "JS parsed: ${parsed.size}, raw: ${rawItems.size}")
 
             // 如果有raw项，发给LLM兜底
+            var fallbackFailed = false
             if (rawItems.isNotEmpty()) {
                 _uiState.value = ImportUiState(isLoading = true, status = "AI解析${rawItems.size}条未识别课程...")
 
@@ -128,9 +129,19 @@ class ImportViewModel(
                     val result = llmService.parseScheduleHtml(rawJson, baseUrl, apiKey, model)
                     result.onSuccess { llmCourses -> parsed.addAll(llmCourses) }
                     result.onFailure { e ->
+                        fallbackFailed = true
                         android.util.Log.w("ImportViewModel", "LLM fallback failed for raw items: ${e.message}")
                     }
+                } else {
+                    fallbackFailed = true
                 }
+            }
+
+            if (fallbackFailed) {
+                _uiState.value = ImportUiState(
+                    error = "有 ${rawItems.size} 条课程未能识别，已取消导入。请先在设置中配置 LLM，或重新提取。"
+                )
+                return
             }
 
             val validCourses = parsed.filter { it.isValid }

@@ -21,6 +21,8 @@ import com.schedulex.ScheduleXApp
 import com.schedulex.data.model.Course
 import com.schedulex.data.model.TimeSlot
 import com.schedulex.data.model.WeekType
+import com.schedulex.data.model.formatWeeksForDisplay
+import com.schedulex.data.model.formatWeeksForEditing
 import com.schedulex.data.repository.PendingSlotInfo
 import com.schedulex.ui.components.ColorPicker
 import com.schedulex.ui.components.courseColors
@@ -54,6 +56,27 @@ private fun parseWeeksInput(input: String): List<Int> {
     return result.sorted()
 }
 
+private fun expandedWeeks(slot: PendingTimeSlot): Set<Int> = when (slot.weekType) {
+    WeekType.ALL -> slot.weeks.toSet()
+    WeekType.ODD -> slot.weeks.filter { it % 2 == 1 }.toSet()
+    WeekType.EVEN -> slot.weeks.filter { it % 2 == 0 }.toSet()
+}
+
+/** 同一次编辑中待保存的时间段也必须互相检查，不能只检查数据库中的旧课程。 */
+internal fun findPendingSlotOverlap(slots: List<PendingTimeSlot>): Pair<PendingTimeSlot, PendingTimeSlot>? {
+    for (i in slots.indices) {
+        for (j in i + 1 until slots.size) {
+            val a = slots[i]
+            val b = slots[j]
+            if (a.day != b.day) continue
+            if (a.startPeriod > b.endPeriod || a.endPeriod < b.startPeriod) continue
+            if (expandedWeeks(a).intersect(expandedWeeks(b)).isEmpty()) continue
+            return a to b
+        }
+    }
+    return null
+}
+
 data class PendingTimeSlot(
     val day: Int,
     val startPeriod: Int,
@@ -81,11 +104,7 @@ data class PendingTimeSlot(
             WeekType.EVEN -> "双周"
             WeekType.ALL -> ""
         }
-        val weeksDisplay = if (weeks.size <= 5) {
-            weeks.joinToString(",")
-        } else {
-            "${weeks.first()}-${weeks.last()}(${weeks.size}周)"
-        }
+        val weeksDisplay = formatWeeksForDisplay(weeks)
         return "$dayName $periodText | $weeksDisplay$weekText"
     }
 }
@@ -275,6 +294,13 @@ fun AddCourseScreen(
                         isSaving = true
                         scope.launch {
                             val scheduleId = loadScheduleSettings(context.scheduleDataStore).activeScheduleId
+                            val pendingOverlap = findPendingSlotOverlap(pendingSlots)
+                            if (pendingOverlap != null) {
+                                val dayName = dayOptions.firstOrNull { it.first == pendingOverlap.first.day }?.second ?: "?"
+                                conflictError = "$dayName 的 ${pendingOverlap.first.displayText()} 与 ${pendingOverlap.second.displayText()} 互相冲突"
+                                isSaving = false
+                                return@launch
+                            }
                             // 冲突检查
                             for (slot in pendingSlots) {
                                 val conflict = app.courseRepository.findConflict(
@@ -376,10 +402,7 @@ fun AddTimeSlotDialog(
     var endPeriod by remember { mutableStateOf(initialSlot?.endPeriod?.toString() ?: "2") }
     var weeksInput by remember {
         mutableStateOf(
-            initialSlot?.let { slot ->
-                if (slot.weeks.size <= 5) slot.weeks.joinToString(",")
-                else "${slot.weeks.first()}-${slot.weeks.last()}"
-            } ?: "1-16"
+            initialSlot?.let { slot -> formatWeeksForEditing(slot.weeks) } ?: "1-16"
         )
     }
     var location by remember { mutableStateOf(initialSlot?.location ?: "") }

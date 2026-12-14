@@ -23,7 +23,7 @@ val Context.llmDataStore: DataStore<Preferences> by preferencesDataStore(name = 
 class ScheduleXApp : Application() {
     val database by lazy { AppDatabase.getDatabase(this) }
     val courseRepository by lazy {
-        CourseRepository(database.courseDao(), database.timeSlotDao())
+        CourseRepository(database)
     }
     val llmService by lazy { LlmService() }
 
@@ -39,12 +39,7 @@ class ScheduleXApp : Application() {
         com.schedulex.reminder.ReminderReceiver.createNotificationChannel(this)
         appScope.launch {
             try {
-                val settings = com.schedulex.data.model.loadScheduleSettings(
-                    this@ScheduleXApp.scheduleDataStore
-                )
-                if (settings.reminderMinutes > 0) {
-                    com.schedulex.reminder.ReminderScheduler.scheduleReminders(this@ScheduleXApp)
-                }
+                com.schedulex.reminder.ReminderScheduler.scheduleRemindersAwait(this@ScheduleXApp)
             } catch (_: Exception) {}
         }
     }

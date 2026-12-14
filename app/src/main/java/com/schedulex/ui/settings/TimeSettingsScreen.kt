@@ -18,6 +18,7 @@ import com.schedulex.data.model.ScheduleSettings
 import com.schedulex.data.model.scheduleDataStore
 import com.schedulex.data.model.loadScheduleSettings
 import com.schedulex.data.model.saveScheduleSettings
+import com.schedulex.widget.refreshAllWidgets
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,6 +104,8 @@ fun TimeSettingsScreen(
                                 )
                                 saveScheduleSettings(dataStore, newSettings)
                                 settings = newSettings
+                                // 上课时间改变会影响所有提醒的触发时刻，必须重建。
+                                refreshAllWidgets(context)
                                 showSaveSuccess = true
                             }
                         }
